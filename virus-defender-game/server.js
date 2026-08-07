@@ -1,12 +1,16 @@
 const express = require("express");
 const cors = require("cors");
+const crypto = require("crypto");
+const helmet = require("helmet");
+const { rateLimit } = require("express-rate-limit");
 const { Pool } = require("pg");
 
 const app = express();
 const port = process.env.PORT || 3000;
 const databaseUrl = process.env.DATABASE_URL;
 const allowedOrigins = (
-  process.env.ALLOWED_ORIGINS || "http://localhost:3000,http://127.0.0.1:5500"
+  process.env.ALLOWED_ORIGINS ||
+  "http://localhost:3000,http://127.0.0.1:5500,https://parshwa282011.github.io"
 )
   .split(",")
   .map((origin) => origin.trim())
@@ -26,6 +30,8 @@ const database = new Pool({
   connectionTimeoutMillis: 10000,
 });
 
+app.set("trust proxy", 1);
+
 app.use(
   cors({
     origin(origin, callback) {
@@ -39,7 +45,24 @@ app.use(
     methods: ["GET", "POST"],
   }),
 );
+app.use(helmet());
 app.use(express.json({ limit: "10kb" }));
+
+const gameStartLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 30,
+  standardHeaders: "draft-8",
+  legacyHeaders: false,
+  message: { error: "Too many games started. Please wait a few minutes." },
+});
+
+const scoreLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 30,
+  standardHeaders: "draft-8",
+  legacyHeaders: false,
+  message: { error: "Too many score submissions. Please wait a few minutes." },
+});
 
 app.get("/", (request, response) => {
   response.json({ message: "Virus Defender score API is online." });
@@ -56,9 +79,22 @@ async function initializeDatabase() {
   `);
 
   await database.query(`
+    CREATE TABLE IF NOT EXISTS game_sessions (
+      id UUID PRIMARY KEY,
+      token_hash CHAR(64) NOT NULL,
+      started_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      used_at TIMESTAMPTZ
+    )
+  `);
+
+  await database.query(`
     CREATE INDEX IF NOT EXISTS scores_leaderboard_index
     ON scores (score DESC, created_at ASC)
   `);
+}
+
+function hashToken(token) {
+  return crypto.createHash("sha256").update(token).digest("hex");
 }
 
 function cleanName(value) {
@@ -87,10 +123,35 @@ app.get("/api/leaderboard", async (request, response, next) => {
   }
 });
 
-app.post("/api/scores", async (request, response, next) => {
+app.post(
+  "/api/game/start",
+  gameStartLimiter,
+  async (request, response, next) => {
+    try {
+      const id = crypto.randomUUID();
+      const token = crypto.randomBytes(32).toString("hex");
+
+      await database.query(
+        "INSERT INTO game_sessions (id, token_hash) VALUES ($1, $2)",
+        [id, hashToken(token)],
+      );
+
+      response.status(201).json({ sessionId: id, sessionToken: token });
+    } catch (error) {
+      next(error);
+    }
+  },
+);
+
+app.post("/api/scores", scoreLimiter, async (request, response, next) => {
+  let client;
+
   try {
+    client = await database.connect();
     const name = cleanName(request.body.name);
     const score = Number(request.body.score);
+    const sessionId = request.body.sessionId;
+    const sessionToken = request.body.sessionToken;
 
     if (!name) {
       return response.status(400).json({ error: "Please enter a valid name." });
@@ -100,7 +161,63 @@ app.post("/api/scores", async (request, response, next) => {
       return response.status(400).json({ error: "That score is not valid." });
     }
 
-    const result = await database.query(
+    if (
+      typeof sessionId !== "string" ||
+      !/^[0-9a-f-]{36}$/i.test(sessionId) ||
+      typeof sessionToken !== "string" ||
+      !/^[0-9a-f]{64}$/i.test(sessionToken)
+    ) {
+      return response
+        .status(400)
+        .json({ error: "A valid game session is required." });
+    }
+
+    await client.query("BEGIN");
+
+    const sessionResult = await client.query(
+      `
+        SELECT token_hash, started_at, used_at,
+               EXTRACT(EPOCH FROM (NOW() - started_at)) AS elapsed_seconds
+        FROM game_sessions
+        WHERE id = $1
+        FOR UPDATE
+      `,
+      [sessionId],
+    );
+
+    if (sessionResult.rowCount !== 1) {
+      await client.query("ROLLBACK");
+      return response.status(403).json({ error: "Game session not found." });
+    }
+
+    const session = sessionResult.rows[0];
+    const suppliedHash = Buffer.from(hashToken(sessionToken), "hex");
+    const storedHash = Buffer.from(session.token_hash, "hex");
+    const tokenMatches =
+      suppliedHash.length === storedHash.length &&
+      crypto.timingSafeEqual(suppliedHash, storedHash);
+    const elapsedSeconds = Number(session.elapsed_seconds);
+    const maximumPossibleScore = Math.ceil(elapsedSeconds / 0.35) * 80 + 500;
+
+    if (!tokenMatches || session.used_at) {
+      await client.query("ROLLBACK");
+      return response
+        .status(403)
+        .json({ error: "This game session is not valid." });
+    }
+
+    if (
+      elapsedSeconds < 2 ||
+      elapsedSeconds > 90 ||
+      score > maximumPossibleScore
+    ) {
+      await client.query("ROLLBACK");
+      return response
+        .status(422)
+        .json({ error: "The submitted score is not possible." });
+    }
+
+    const result = await client.query(
       `
         INSERT INTO scores (name, score)
         VALUES ($1, $2)
@@ -111,7 +228,12 @@ app.post("/api/scores", async (request, response, next) => {
 
     const entry = result.rows[0];
 
-    await database.query(`
+    await client.query(
+      "UPDATE game_sessions SET used_at = NOW() WHERE id = $1",
+      [sessionId],
+    );
+
+    await client.query(`
       DELETE FROM scores
       WHERE id NOT IN (
         SELECT id
@@ -121,9 +243,23 @@ app.post("/api/scores", async (request, response, next) => {
       )
     `);
 
+    await client.query(`
+      DELETE FROM game_sessions
+      WHERE started_at < NOW() - INTERVAL '1 day'
+    `);
+
+    await client.query("COMMIT");
+
     response.status(201).json({ message: "Score saved.", entry });
   } catch (error) {
+    if (client) {
+      await client.query("ROLLBACK");
+    }
     next(error);
+  } finally {
+    if (client) {
+      client.release();
+    }
   }
 });
 

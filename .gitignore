@@ -1,0 +1,4 @@
+dist/
+virus-defender-game/node_modules/
+virus-defender-game/.env
+npm-debug.log*

@@ -31,6 +31,7 @@ let spawnTimer = 0;
 let secondTimer = 0;
 let slowUntil = 0;
 let messageTimer;
+let serverSession = null;
 
 playerLabel.textContent = playerName;
 
@@ -337,12 +338,33 @@ function gameLoop(now) {
   requestAnimationFrame(gameLoop);
 }
 
+async function createServerSession() {
+  const response = await fetch(`${apiUrl}/api/game/start`, {
+    method: "POST",
+  });
+
+  if (!response.ok) {
+    throw new Error("A secure game session could not be created.");
+  }
+
+  serverSession = await response.json();
+}
+
 async function saveScore() {
   try {
+    if (!serverSession) {
+      throw new Error("No secure game session exists.");
+    }
+
     const response = await fetch(`${apiUrl}/api/scores`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name: playerName, score }),
+      body: JSON.stringify({
+        name: playerName,
+        score,
+        sessionId: serverSession.sessionId,
+        sessionToken: serverSession.sessionToken,
+      }),
     });
 
     const result = await response.json();
@@ -367,7 +389,19 @@ function endGame() {
   saveScore();
 }
 
-function startGame() {
+async function startGame() {
+  startButton.disabled = true;
+  playAgainButton.disabled = true;
+
+  try {
+    await createServerSession();
+  } catch (error) {
+    startButton.disabled = false;
+    playAgainButton.disabled = false;
+    showPowerMessage("Cannot reach the game server");
+    return;
+  }
+
   score = 0;
   lives = 3;
   combo = 1;
@@ -378,6 +412,8 @@ function startGame() {
   secondTimer = 0;
   slowUntil = 0;
   gameRunning = true;
+  startButton.disabled = false;
+  playAgainButton.disabled = false;
   startOverlay.classList.add("hidden");
   gameOverModal.classList.remove("open");
   gameOverModal.setAttribute("aria-hidden", "true");

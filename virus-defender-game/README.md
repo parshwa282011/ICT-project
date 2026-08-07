@@ -20,17 +20,16 @@ Virus Defender is a single-player COVID-19-themed browser game. Its frontend fil
 ICT-project/
 ├── game-menu.html        # Game menu and leaderboard
 ├── game.html             # Canvas game
-├── game.css              # The game's only stylesheet
+├── style.css             # One stylesheet for the website and game
 ├── game-config.js        # Public Render API address
 ├── game-menu.js
 ├── game.js
+├── build-static.js       # Builds only safe static files for Render
+├── render.yaml           # Repository-root Render Blueprint
 └── virus-defender-game/
     ├── package.json
     ├── package-lock.json
-    ├── render.yaml       # Creates the Render service and database
     └── server.js         # PostgreSQL score API
-├── render.yaml           # Creates the Render service and database
-└── server.js             # Deploy this Node.js backend separately
 ```
 
 ## Run everything locally
@@ -70,17 +69,17 @@ window.VIRUS_DEFENDER_API_URL = "https://your-server.example.com";
 
 ## Deploy the Node.js server and PostgreSQL on Render
 
-The included `render.yaml` can create both resources automatically:
+The repository-root `render.yaml` creates the static site and isolated API, then securely asks for the existing database URL:
 
-1. Push this game folder to a GitHub repository.
+1. Push the entire project repository to GitHub.
 2. In Render, select **New > Blueprint** and connect the repository.
-3. Render reads `render.yaml` and creates `virus-defender-api` and `virus-defender-db`.
-4. `ALLOWED_ORIGINS` is already configured as `https://parshwa282011.github.io`.
-5. Make sure the web service and database use the same Render region.
-6. Deploy the Blueprint and copy the web service URL.
-7. Paste that URL into `game-config.js`, then push the frontend to GitHub Pages.
+3. Render reads `render.yaml` and creates `virus-defender-site` and `virus-defender-api`.
+4. When Render asks for `DATABASE_URL`, paste the existing database's rotated **internal URL**. Render stores it as a private environment variable, not in GitHub.
+5. `ALLOWED_ORIGINS` is already configured for `https://parshwa282011.github.io` and the Render static site.
+6. Make sure the web service and database use the same Render region.
+7. Deploy the Blueprint.
 
-The Blueprint connects `DATABASE_URL` automatically using Render's private internal database URL. You do not need to copy the database password into the repository.
+The database password never belongs in `render.yaml`, `game-config.js`, or any committed file.
 
 If you create the resources manually instead, configure the web service with:
 
@@ -102,6 +101,7 @@ Render's free PostgreSQL databases currently expire after 30 days. A paid Render
 ## API
 
 - `GET /api/leaderboard` returns the ten highest scores.
-- `POST /api/scores` accepts a JSON object containing `name` and `score`.
+- `POST /api/game/start` creates a short-lived, one-use game session.
+- `POST /api/scores` accepts a score with the session ID and secret token.
 
-PostgreSQL keeps the latest 500 valid score entries. The server returns only the highest ten on the menu.
+The server rejects missing, expired, reused and impossible game sessions. PostgreSQL keeps the latest 500 valid scores, and the menu displays the highest ten.
