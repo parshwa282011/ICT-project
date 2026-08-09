@@ -22,8 +22,4 @@ for (const fileName of fs.readdirSync(projectDirectory)) {
   }
 }
 
-const apiUrl = (process.env.API_URL || "").replace(/\/$/, "");
-const runtimeConfig = `window.VIRUS_DEFENDER_API_URL = ${JSON.stringify(apiUrl)};\n`;
-fs.writeFileSync(path.join(outputDirectory, "game-config.js"), runtimeConfig);
-
 console.log(`Static website built in ${outputDirectory}`);
